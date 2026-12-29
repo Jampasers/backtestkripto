@@ -242,12 +242,26 @@ def evaluate_out_of_sample(
         raise ValueError(f"Every optimization candidate failed on training data: {detail}")
 
     best_trial = ranked[0]
-    optimized_config_data = config.to_dict()
+
+    # Persist the actual tested period in exported result configs. Config date filters are
+    # applied by the CLI before this function; this helper keeps the engine's metadata honest.
+    try:
+        bar_interval = pd.Timedelta(config.backtest.timeframe)
+    except ValueError as exc:
+        raise ValueError(
+            f"Cannot derive an exclusive report end for timeframe {config.backtest.timeframe!r}"
+        ) from exc
+    test_config_data = config.to_dict()
+    test_config_data["backtest"]["start"] = test_start.isoformat()
+    test_config_data["backtest"]["end"] = (test_end + bar_interval).isoformat()
+
+    baseline_config = AppConfig.from_dict(test_config_data)
+    optimized_config_data = baseline_config.to_dict()
     optimized_config_data["strategy"]["parameters"] = best_trial.parameters
     optimized_config = AppConfig.from_dict(optimized_config_data)
 
     # Test data is first consumed here, after the training-only parameter choice is frozen.
-    baseline_result = BacktestEngine(config).run(normalized_test)
+    baseline_result = BacktestEngine(baseline_config).run(normalized_test)
     optimized_result = BacktestEngine(optimized_config).run(normalized_test)
 
     return OutOfSampleResult(

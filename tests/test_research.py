@@ -57,6 +57,11 @@ def test_out_of_sample_optimization_isolated_from_test_data(config, candles):
     assert first.best_trial.parameters["atr_period"] == config.strategy.parameters["atr_period"]
     assert first.best_trial.parameters["stop_atr"] == config.strategy.parameters["stop_atr"]
     assert first.baseline.config["strategy"]["parameters"] == config.strategy.parameters
+    assert first.baseline.config["backtest"]["start"] == test.timestamp.iloc[0].isoformat()
+    assert first.baseline.config["backtest"]["end"] == (
+        test.timestamp.iloc[-1] + pd.Timedelta(config.backtest.timeframe)
+    ).isoformat()
+    assert first.optimized.config["backtest"]["start"] == first.baseline.config["backtest"]["start"]
     assert first.baseline.metrics["dataset_rows"]["BTC/USDT"] == len(test)
 
 

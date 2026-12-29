@@ -238,8 +238,8 @@ def download_ohlcv(
                     "Check exchange support for this symbol and timeframe."
                 )
             last_cursor, cursor = newest, newest + 1
-            if len(batch) < limit:
-                break
+            # Some exchanges enforce a per-request candle cap lower than the requested limit.
+            # Continue until the requested time range is exhausted or the exchange returns no data.
     finally:
         close = getattr(exchange, "close", None)
         if callable(close):

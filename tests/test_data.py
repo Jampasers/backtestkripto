@@ -66,3 +66,46 @@ def test_non_geographic_provider_errors_are_not_misclassified():
 
     assert _restricted_location_error("okx", RuntimeError("connection timeout")) is None
 
+
+def test_downloader_continues_when_exchange_caps_page_size(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from backtestkripto.data import download_ohlcv
+
+    timestamps = pd.date_range("2024-01-01", periods=5, freq="1h", tz="UTC")
+    rows = [
+        [
+            int(timestamp.timestamp() * 1000),
+            100.0 + index,
+            102.0 + index,
+            99.0 + index,
+            101.0 + index,
+            10.0,
+        ]
+        for index, timestamp in enumerate(timestamps)
+    ]
+
+    class CappedExchange:
+        def __init__(self, config):
+            self.closed = False
+
+        def fetch_ohlcv(self, symbol, timeframe, since, limit):
+            eligible = [row for row in rows if row[0] >= since]
+            return eligible[:2]
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setitem(sys.modules, "ccxt", SimpleNamespace(fake=CappedExchange))
+    result = download_ohlcv(
+        "fake",
+        "BTC/USDT",
+        "1h",
+        "2024-01-01",
+        "2024-01-01T06:00:00Z",
+        limit=1000,
+    )
+    assert len(result) == 5
+    assert result.timestamp.is_monotonic_increasing
+

@@ -92,7 +92,11 @@ def test_perpetual_liquidation_is_recorded(config):
 
 
 def test_spot_bearish_cross_exits_long_without_rejected_short():
-    close = np.concatenate([np.linspace(100, 140, 80), np.linspace(140, 90, 80)])
+    close = np.concatenate([
+        np.linspace(140, 100, 80),
+        np.linspace(100, 140, 80),
+        np.linspace(140, 90, 80),
+    ])
     open_price = np.r_[close[0], close[:-1]]
     candles = pd.DataFrame({
         "timestamp": pd.date_range("2024-01-01", periods=len(close), freq="1h", tz="UTC"),

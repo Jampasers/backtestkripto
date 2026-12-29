@@ -83,7 +83,7 @@ backtest data validate data/BTCUSDT_1h.parquet --timeframe 1h
 backtest run --config configs/spot_ema.yaml --data data/BTCUSDT_1h.parquet --output reports/btc-ema
 ~~~
 
-The downloader paginates, applies rate limits and retry backoff, and does not fabricate missing bars. For multiple symbols, provide one file per symbol in --data-dir, named like BTCUSDT_1h.parquet. Never commit API secrets or put them in YAML.
+The downloader paginates, applies rate limits and retry backoff, and does not fabricate missing bars. Some exchanges restrict API access based on the server's public IP or jurisdiction. If Binance returns HTTP 451, this means Binance rejected that server IP under its eligibility rules; it is not an API-key or application bug. The downloader stops immediately instead of retrying the permanent rejection. Select another market-data provider whose public API is available and permitted for the server location, for example `--exchange okx` or `--exchange bybit` after checking provider availability. For multiple symbols, provide one file per symbol in --data-dir, named like BTCUSDT_1h.parquet. Never commit API secrets or put them in YAML.
 
 ## Parameter optimization
 

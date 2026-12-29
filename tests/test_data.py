@@ -44,3 +44,25 @@ def test_epoch_millisecond_timestamps_are_supported(candles):
     raw["timestamp"] = (raw["timestamp"].astype("int64") // 1_000_000).astype("int64")
     normalized = normalize_ohlcv(raw)
     assert normalized.timestamp.iloc[0].year == 2023
+
+
+def test_binance_451_is_reported_as_geographic_restriction():
+    from backtestkripto.data import DataDownloadError, _restricted_location_error
+
+    error = _restricted_location_error(
+        "binance",
+        RuntimeError(
+            "451 Client Error: restricted location according to b. Eligibility"
+        ),
+    )
+    assert isinstance(error, DataDownloadError)
+    assert "server's public IP" in str(error)
+    assert "--exchange okx" in str(error)
+    assert "will not retry" in str(error)
+
+
+def test_non_geographic_provider_errors_are_not_misclassified():
+    from backtestkripto.data import _restricted_location_error
+
+    assert _restricted_location_error("okx", RuntimeError("connection timeout")) is None
+

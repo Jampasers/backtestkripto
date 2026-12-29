@@ -50,16 +50,8 @@ if (-not $PythonRuntime) {
     }
 }
 
-if (-not $PythonRuntime -and $Launcher) {
-    Write-Host 'No compatible Python runtime found. Installing Python 3.12 with the Python Install Manager...' -ForegroundColor Yellow
-    & $Launcher.Source install 3.12
-    if ($LASTEXITCODE -eq 0) {
-        $PythonRuntime = Resolve-PythonRuntime -Command $Launcher.Source -PrefixArgs @('-3.12')
-    }
-}
-
 if (-not $PythonRuntime) {
-    throw 'Python 3.11 or newer was not found or could not be installed. Install Python 3.12 with: py install 3.12  (or: winget install -e --id Python.Python.3.12), then rerun this script.'
+    throw 'Python 3.11 or newer was not found. Install Python 3.12, then reopen PowerShell. Command: winget install -e --id Python.Python.3.12'
 }
 
 Write-Host "Using Python $($PythonRuntime.Version): $($PythonRuntime.Executable)" -ForegroundColor Cyan

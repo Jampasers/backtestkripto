@@ -99,6 +99,57 @@ def validate_dataset(frame: pd.DataFrame, timeframe: str | None = None) -> dict[
     return report
 
 
+class DataDownloadError(RuntimeError):
+    """Actionable error raised when a market-data provider rejects a download."""
+
+
+def _restricted_location_error(exchange_id: str, error: Exception) -> DataDownloadError | None:
+    detail = str(error)
+    lowered = detail.lower()
+    if "451" not in lowered and "restricted location" not in lowered and "eligibility" not in lowered:
+        return None
+    return DataDownloadError(
+        f"{exchange_id} rejected this server's public IP with HTTP 451 (restricted location). "
+        "This is an exchange-side geographic eligibility restriction, not a BacktestKripto, "
+        "Python, or API-key problem. The downloader will not retry this response. "
+        "Choose a data provider whose public market-data service is available for your server "
+        "location, for example try --exchange okx or --exchange bybit if their terms and "
+        "connectivity permit access from this RDP. No VPN or location spoofing is required."
+    )
+
+
+def _is_retryable_exchange_error(error: Exception, ccxt_module: Any) -> bool:
+    """Retry transient network/rate-limit/server failures, never permanent 4xx errors."""
+    restricted = _restricted_location_error("exchange", error)
+    if restricted is not None:
+        return False
+
+    status = getattr(error, "http_status_code", None)
+    if status is not None:
+        try:
+            status_code = int(status)
+        except (TypeError, ValueError):
+            status_code = 0
+        if 400 <= status_code < 500 and status_code != 429:
+            return False
+        if status_code == 429 or status_code >= 500:
+            return True
+
+    retryable_names = (
+        "NetworkError",
+        "RequestTimeout",
+        "RateLimitExceeded",
+        "DDoSProtection",
+        "ExchangeNotAvailable",
+    )
+    retryable_types = tuple(
+        error_type
+        for name in retryable_names
+        if isinstance((error_type := getattr(ccxt_module, name, None)), type)
+    )
+    return bool(retryable_types) and isinstance(error, retryable_types)
+
+
 def download_ohlcv(
     exchange_id: str,
     symbol: str,
@@ -110,47 +161,99 @@ def download_ohlcv(
     limit: int = 1000,
     retries: int = 5,
 ) -> pd.DataFrame:
-    """Paginated CCXT downloader. Missing bars are never fabricated."""
+    """Paginated CCXT downloader with bounded retries and clear provider errors."""
     try:
         import ccxt
     except ImportError as exc:
         raise RuntimeError("Install dependencies with: pip install -e '.[dev]'") from exc
+
+    if market_type not in {"spot", "perpetual"}:
+        raise ValueError("market_type must be 'spot' or 'perpetual'")
+    if limit < 1 or retries < 1:
+        raise ValueError("limit and retries must be positive")
+    if not symbol.strip():
+        raise ValueError("symbol must not be empty")
+
     exchange_class = getattr(ccxt, exchange_id, None)
     if exchange_class is None:
-        raise ValueError(f"Unsupported CCXT exchange: {exchange_id}")
+        supported = ", ".join(
+            candidate
+            for candidate in ("binance", "bybit", "okx", "kraken", "coinbase")
+            if getattr(ccxt, candidate, None) is not None
+        )
+        raise ValueError(
+            f"Unsupported CCXT exchange '{exchange_id}'. Common exchange ids: {supported}"
+        )
+
     options = {"defaultType": "swap" if market_type == "perpetual" else "spot"}
     exchange = exchange_class({"enableRateLimit": True, "options": options})
-    start_ts, end_ts = pd.Timestamp(start), pd.Timestamp(end)
-    start_ts = start_ts.tz_localize("UTC") if start_ts.tzinfo is None else start_ts.tz_convert("UTC")
-    end_ts = end_ts.tz_localize("UTC") if end_ts.tzinfo is None else end_ts.tz_convert("UTC")
-    cursor, end_ms = int(start_ts.timestamp() * 1000), int(end_ts.timestamp() * 1000)
-    if cursor >= end_ms:
-        raise ValueError("Download start must be before end")
-    rows: list[list[float]] = []
-    last_cursor = -1
-    while cursor < end_ms:
-        batch = None
-        for attempt in range(retries):
-            try:
-                batch = exchange.fetch_ohlcv(symbol, timeframe=timeframe, since=cursor, limit=limit)
-                break
-            except Exception:
-                if attempt + 1 >= retries:
-                    raise
-                time.sleep(min(2**attempt, 30))
-        if not batch:
-            break
-        rows.extend(row for row in batch if cursor <= row[0] < end_ms)
-        newest = int(batch[-1][0])
-        if newest <= last_cursor or newest < cursor:
-            raise RuntimeError("Exchange pagination did not advance")
-        last_cursor, cursor = newest, newest + 1
-        if len(batch) < limit:
-            break
-    if not rows:
-        raise ValueError("Exchange returned no candles for the requested range")
-    return normalize_ohlcv(pd.DataFrame(rows, columns=REQUIRED_COLUMNS))
 
+    try:
+        start_ts, end_ts = pd.Timestamp(start), pd.Timestamp(end)
+        start_ts = start_ts.tz_localize("UTC") if start_ts.tzinfo is None else start_ts.tz_convert("UTC")
+        end_ts = end_ts.tz_localize("UTC") if end_ts.tzinfo is None else end_ts.tz_convert("UTC")
+        cursor, end_ms = int(start_ts.timestamp() * 1000), int(end_ts.timestamp() * 1000)
+        if cursor >= end_ms:
+            raise ValueError("Download start must be before end")
+
+        rows: list[list[float]] = []
+        last_cursor = -1
+        while cursor < end_ms:
+            batch = None
+            for attempt in range(retries):
+                try:
+                    batch = exchange.fetch_ohlcv(
+                        symbol,
+                        timeframe=timeframe,
+                        since=cursor,
+                        limit=limit,
+                    )
+                    break
+                except Exception as exc:
+                    restricted_error = _restricted_location_error(exchange_id, exc)
+                    if restricted_error is not None:
+                        raise restricted_error from exc
+
+                    retryable = _is_retryable_exchange_error(exc, ccxt)
+                    if not retryable:
+                        raise DataDownloadError(
+                            f"{exchange_id} rejected the OHLCV request for {symbol} "
+                            f"({timeframe}): {exc}"
+                        ) from exc
+                    if attempt + 1 >= retries:
+                        raise DataDownloadError(
+                            f"{exchange_id} could not provide OHLCV data for {symbol} "
+                            f"after {retries} attempts: {exc}"
+                        ) from exc
+                    time.sleep(min(2**attempt, 30))
+
+            if not batch:
+                break
+
+            rows.extend(row for row in batch if cursor <= row[0] < end_ms)
+            newest = int(batch[-1][0])
+            if newest <= last_cursor or newest < cursor:
+                raise DataDownloadError(
+                    f"{exchange_id} pagination did not advance while downloading {symbol}. "
+                    "Check exchange support for this symbol and timeframe."
+                )
+            last_cursor, cursor = newest, newest + 1
+            if len(batch) < limit:
+                break
+    finally:
+        close = getattr(exchange, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+
+    if not rows:
+        raise DataDownloadError(
+            f"{exchange_id} returned no candles for {symbol} from {start} to {end}. "
+            "Check symbol, market type, timeframe, date range, and provider availability."
+        )
+    return normalize_ohlcv(pd.DataFrame(rows, columns=REQUIRED_COLUMNS))
 
 def synthetic_ohlcv(bars: int = 3000, *, seed: int = 42, start: str = "2023-01-01", timeframe: str = "1h") -> pd.DataFrame:
     """Deterministic synthetic data for smoke tests only."""

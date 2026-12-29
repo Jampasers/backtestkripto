@@ -11,7 +11,7 @@ from rich.console import Console
 from rich.table import Table
 
 from backtestkripto.config import load_config
-from backtestkripto.data import download_ohlcv, load_ohlcv, save_ohlcv, synthetic_ohlcv, validate_dataset
+from backtestkripto.data import DataDownloadError, download_ohlcv, load_ohlcv, save_ohlcv, synthetic_ohlcv, validate_dataset
 from backtestkripto.engine import BacktestEngine
 from backtestkripto.reporting import export_result
 from backtestkripto.research import optimize, walk_forward
@@ -103,7 +103,7 @@ def run(
 
 @data_app.command("download")
 def data_download(
-    exchange: str = typer.Option("binance", "--exchange"),
+    exchange: str = typer.Option("binance", "--exchange", help="CCXT exchange id, e.g. binance, okx, bybit, kraken."),
     symbol: str = typer.Option("BTC/USDT", "--symbol"),
     timeframe: str = typer.Option("1h", "--timeframe"),
     start: str = typer.Option(..., "--start"),
@@ -112,7 +112,11 @@ def data_download(
     output: Path = typer.Option(Path("data/BTCUSDT_1h.parquet"), "--output", "-o"),
 ) -> None:
     """Download paginated public exchange candles with CCXT."""
-    frame = download_ohlcv(exchange, symbol, timeframe, start, end, market_type=market_type)
+    try:
+        frame = download_ohlcv(exchange, symbol, timeframe, start, end, market_type=market_type)
+    except DataDownloadError as exc:
+        console.print(f"[red]Download failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
     save_ohlcv(frame, output)
     console.print(f"[green]Saved {len(frame):,} candles to {output}[/green]")
     console.print_json(json.dumps(validate_dataset(frame, timeframe), indent=2))

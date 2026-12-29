@@ -9,7 +9,7 @@ An event-driven cryptocurrency backtesting and quantitative research toolkit. Bu
 - Data pipeline: CSV/Parquet import/export, UTC normalization, OHLC integrity checks, gap reporting, deterministic synthetic data for smoke tests, and paginated CCXT historical downloads with retry/backoff.
 - Five built-in strategies: EMA crossover, RSI mean reversion, MACD, Bollinger re-entry, and Donchian breakout.
 - Risk controls: risk-based sizing, per-position and portfolio exposure caps, max open positions, daily loss halt, and peak drawdown halt.
-- Research: bounded grid/random parameter search with multiprocessing and chronological walk-forward folds.
+- Research: bounded grid/random parameter search with multiprocessing, strict train-only parameter selection, out-of-sample baseline comparison, and chronological walk-forward folds.
 - Analytics: net PnL, CAGR, Sharpe, Sortino, volatility, max drawdown, Calmar, profit factor, win rate, expectancy, trade extremes, buy-and-hold comparison, fees, funding, estimated slippage, and dataset fingerprints.
 - Results: JSON summary, CSV trades/orders/equity, and interactive HTML equity/drawdown report.
 
@@ -99,7 +99,7 @@ backtest optimize \
   --output reports/optimization.json
 ~~~
 
-Methods: grid evaluates every combination; random samples up to --trials. A candidate ceiling prevents accidental combinatorial explosions. Optimize only on training data, then evaluate on untouched data.
+Methods: grid evaluates every combination; random samples up to --trials. A candidate ceiling prevents accidental combinatorial explosions. Only explicitly searched keys are overridden; other strategy parameters remain unchanged from the config. Optimize only on training data, then evaluate on untouched data.
 
 For a 16-vCPU virtual machine, start at 8 workers and benchmark 8/12/16 using the same dataset:
 
@@ -108,6 +108,34 @@ python benchmarks/benchmark_workers.py --config configs/spot_ema.yaml --data dat
 ~~~
 
 More workers are not automatically faster. KubeVirt host contention, RAM pressure, and storage I/O can change the best setting.
+
+## Strict out-of-sample evaluation
+
+The `out-of-sample` command selects parameters using only the training dataset, freezes the best candidate, and then evaluates both the unchanged baseline and selected candidate on a later test dataset. It rejects overlapping train/test timestamps. The test file is not passed to the optimizer. The CLI currently accepts one symbol; the Python research API supports configured multi-symbol portfolios.
+
+Download a separate 2025 test file (end is exclusive):
+
+~~~powershell
+backtest data download --exchange okx --symbol BTC/USDT --timeframe 1h --market-type spot --start 2025-01-01 --end 2026-01-01 --output data/BTCUSDT_1h_2025.parquet
+backtest data validate data/BTCUSDT_1h_2025.parquet --timeframe 1h
+~~~
+
+Then optimize only on the 2024 training file (the configured date range in `configs/spot_ema.yaml`) and compare on 2025:
+
+~~~powershell
+backtest out-of-sample `
+  --config configs/spot_ema.yaml `
+  --train-data data/BTCUSDT_1h.parquet `
+  --test-data data/BTCUSDT_1h_2025.parquet `
+  --param fast=8,12,16,20,25,30 `
+  --param slow=35,40,50,60,70,80 `
+  --metric sharpe_ratio `
+  --method grid `
+  --workers 8 `
+  --output reports/oos-2025/comparison.json
+~~~
+
+The command writes the comparison JSON, independent baseline and optimized reports, and an equity comparison HTML file. The selected parameters and all selection scores come from training data only. A positive OOS result still does not prove future profitability.
 
 ## Walk-forward validation
 
@@ -162,10 +190,11 @@ Timestamps are normalized to UTC. Rows are sorted and duplicate timestamps are d
 
 ## Important execution assumptions
 
-- Market orders fill at next available bar open plus/minus configured slippage.
+- Market orders fill at next available bar open plus/minus configured slippage. The volume participation cap uses the previous completed candle's volume as a causal liquidity proxy; current-candle volume is not known at the open.
 - Stops/targets are evaluated using OHLC ranges; the actual intrabar path is unknown.
 - Simulated market fills use taker fees; maker fees are reserved for future limit-order support.
 - Volume caps do not model order-book depth or multi-level partial fills.
+- In spot mode, bearish/short signals close an existing long position or are recorded as ignored signals when flat; they never create short-entry orders.
 - Perpetual mode models linear-contract PnL and a simplified funding/margin model. It does not ingest historical funding series, exchange maintenance-margin tiers, insurance funds, partial liquidation, inverse contracts, or exchange-specific filters.
 - Cross-margin collateral sharing and exchange liquidation mechanics are simplified.
 - Walk-forward optimizer does not see OOS data; indicators are warmed up within each provided data slice.

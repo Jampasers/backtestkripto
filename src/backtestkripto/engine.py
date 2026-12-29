@@ -188,6 +188,23 @@ class BacktestEngine:
                     ):
                         close_position(symbol, float(row["open"]), timestamp, "strategy_exit")
                     continue
+
+                # A bearish signal in spot is an exit instruction, never a short-entry order.
+                if self.config.backtest.market_type == "spot" and direction < 0:
+                    position = positions.get(symbol)
+                    if position is not None and position.side > 0:
+                        close_position(symbol, float(row["open"]), timestamp, "bearish_signal_exit")
+                    else:
+                        order_rows.append({
+                            "timestamp": timestamp,
+                            "symbol": symbol,
+                            "action": "ignore_signal",
+                            "side": "sell",
+                            "reason": "spot_short_signal_ignored",
+                            "signal_time": signal_time,
+                        })
+                    continue
+
                 if symbol in positions:
                     if positions[symbol].side == direction:
                         continue
@@ -213,21 +230,29 @@ class BacktestEngine:
                     notional = min(notional, max(0.0, cash) / (1 + self.config.execution.taker_fee))
                 if notional <= 0:
                     continue
-                quantity = min(
-                    notional / reference,
-                    float(row["volume"]) * self.config.execution.max_volume_participation,
+                row_index = indices[symbol][timestamp]
+                # The next candle's volume is unknown at its open. Use the last completed
+                # candle as a causal liquidity proxy instead of leaking current-bar volume.
+                reference_volume = (
+                    float(data[symbol].iloc[row_index - 1]["volume"])
+                    if row_index > 0 else 0.0
                 )
+                volume_cap = reference_volume * self.config.execution.max_volume_participation
+                quantity = min(notional / reference, volume_cap)
                 if quantity <= 0:
-                    order_rows.append({"timestamp": timestamp, "symbol": symbol, "action": "reject", "reason": "no_bar_volume"})
+                    order_rows.append({
+                        "timestamp": timestamp,
+                        "symbol": symbol,
+                        "action": "reject",
+                        "reason": "no_prior_bar_volume",
+                        "signal_time": signal_time,
+                    })
                     continue
                 slip = self.config.execution.slippage_bps / 10_000.0
                 entry_price = reference * (1 + slip if direction > 0 else 1 - slip)
                 fee = entry_price * quantity * self.config.execution.taker_fee
                 entry_notional = entry_price * quantity
                 if self.config.backtest.market_type == "spot":
-                    if direction < 0:
-                        order_rows.append({"timestamp": timestamp, "symbol": symbol, "action": "reject", "reason": "spot_short_not_supported"})
-                        continue
                     if entry_notional + fee > cash:
                         continue
                     cash -= entry_notional + fee
@@ -249,6 +274,7 @@ class BacktestEngine:
                     "timestamp": timestamp, "symbol": symbol, "action": "open",
                     "side": "buy" if direction > 0 else "sell", "price": entry_price,
                     "quantity": quantity, "fee": fee, "signal_time": signal_time,
+                    "reference_volume": reference_volume, "volume_cap": volume_cap,
                 })
 
             # Stops/targets are evaluated intrabar. A same-bar collision uses the configured policy.

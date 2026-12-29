@@ -89,3 +89,74 @@ def test_perpetual_liquidation_is_recorded(config):
     result = BacktestEngine(AppConfig.from_dict(raw)).run({"BTC/USDT": candles})
     assert result.metrics["liquidations"] == 1
     assert "liquidation" in result.trades.reason.values
+
+
+def test_spot_bearish_cross_exits_long_without_rejected_short():
+    close = np.concatenate([np.linspace(100, 140, 80), np.linspace(140, 90, 80)])
+    open_price = np.r_[close[0], close[:-1]]
+    candles = pd.DataFrame({
+        "timestamp": pd.date_range("2024-01-01", periods=len(close), freq="1h", tz="UTC"),
+        "open": open_price,
+        "high": np.maximum(open_price, close) + 0.2,
+        "low": np.minimum(open_price, close) - 0.2,
+        "close": close,
+        "volume": np.full(len(close), 1_000.0),
+    })
+    config = AppConfig.from_dict({
+        "backtest": {
+            "symbols": ["BTC/USDT"], "timeframe": "1h", "market_type": "spot",
+            "initial_capital": 10_000, "liquidate_at_end": True,
+        },
+        "execution": {
+            "maker_fee": 0, "taker_fee": 0, "slippage_bps": 0,
+            "max_volume_participation": 1,
+        },
+        "risk": {
+            "risk_per_trade": 0.01, "max_position_pct": 0.95, "max_leverage": 1,
+            "max_open_positions": 1, "max_portfolio_exposure": 1,
+            "max_drawdown": 0.99, "max_daily_loss": 0.99,
+        },
+        "strategy": {
+            "name": "ema_crossover",
+            "parameters": {
+                "fast": 3, "slow": 10, "atr_period": 5,
+                "stop_atr": 1_000, "take_profit_atr": 1_000,
+            },
+        },
+    })
+
+    result = BacktestEngine(config).run({"BTC/USDT": candles})
+
+    assert "bearish_signal_exit" in result.trades.reason.values
+    assert not (result.orders.reason == "spot_short_not_supported").any()
+    assert not (result.orders.action == "reject").any()
+    opens = result.orders[result.orders.action == "open"]
+    assert set(opens.side) == {"buy"}
+
+
+def test_entry_volume_cap_uses_previous_completed_bar(config, candles):
+    from backtestkripto.strategies import generate_signals
+
+    signals = generate_signals("ema_crossover", candles, config.strategy.parameters)
+    bullish_indices = np.flatnonzero(signals.direction.to_numpy() == 1)
+    assert len(bullish_indices) > 0
+    signal_index = int(bullish_indices[0])
+    entry_index = signal_index + 1
+    assert entry_index < len(candles)
+
+    modified = candles.copy()
+    modified.loc[signal_index, "volume"] = 0.001
+    modified.loc[entry_index, "volume"] = 1_000_000.0
+
+    raw = config.to_dict()
+    raw["execution"]["max_volume_participation"] = 0.5
+    result = BacktestEngine(AppConfig.from_dict(raw)).run({"BTC/USDT": modified})
+
+    opening_orders = result.orders[result.orders.action == "open"]
+    assert not opening_orders.empty
+    first_open = opening_orders.iloc[0]
+    assert first_open["timestamp"] == modified.timestamp.iloc[entry_index]
+    assert first_open["reference_volume"] == pytest.approx(0.001)
+    assert first_open["volume_cap"] == pytest.approx(0.0005)
+    assert first_open["quantity"] <= first_open["volume_cap"] + 1e-12
+

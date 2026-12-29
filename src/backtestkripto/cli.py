@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
+
 import pandas as pd
 import typer
 from rich.console import Console
@@ -14,7 +16,7 @@ from backtestkripto.config import load_config
 from backtestkripto.data import DataDownloadError, download_ohlcv, load_ohlcv, save_ohlcv, synthetic_ohlcv, validate_dataset
 from backtestkripto.engine import BacktestEngine
 from backtestkripto.reporting import export_result
-from backtestkripto.research import optimize, walk_forward
+from backtestkripto.research import evaluate_out_of_sample, optimize, walk_forward
 from backtestkripto.strategies import available_strategies
 
 app = typer.Typer(no_args_is_help=True, help="Research-grade cryptocurrency backtesting CLI.")
@@ -198,6 +200,147 @@ def walk_forward_command(
     output.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
     console.print(f"[green]Completed {len(folds)} folds. Saved: {output}[/green]")
 
+
+
+@app.command("out-of-sample")
+def out_of_sample_command(
+    config: Path = typer.Option(..., "--config", "-c", exists=True, dir_okay=False),
+    train_data: Path = typer.Option(..., "--train-data", exists=True, dir_okay=False),
+    test_data: Path = typer.Option(..., "--test-data", exists=True, dir_okay=False),
+    parameter: list[str] = typer.Option(
+        [], "--param", help="Training search dimension, key=v1,v2. Repeat for more dimensions."
+    ),
+    metric: str = typer.Option("sharpe_ratio", "--metric"),
+    method: str = typer.Option("grid", "--method"),
+    trials: int = typer.Option(100, min=1),
+    workers: int = typer.Option(1, min=1),
+    output: Path = typer.Option(Path("reports/oos/comparison.json"), "--output", "-o"),
+) -> None:
+    """Optimize using training data only, then compare baseline and optimized on later unseen data."""
+    cfg, train_frames = _load_config_data(config, train_data)
+    if len(cfg.backtest.symbols) != 1:
+        raise typer.BadParameter(
+            "The out-of-sample CLI currently accepts one symbol. Use the Python API for multi-symbol portfolios."
+        )
+    symbol = cfg.backtest.symbols[0]
+    space = _parse_parameters(parameter)
+    if not space:
+        raise typer.BadParameter("At least one --param key=v1,v2 is required.")
+
+    # Test data is intentionally not passed through config date filtering.
+    test_frames = {symbol: load_ohlcv(test_data)}
+    try:
+        comparison = evaluate_out_of_sample(
+            config=cfg,
+            train_data=train_frames,
+            test_data=test_frames,
+            parameter_space=space,
+            metric=metric,
+            method=method,
+            n_trials=trials,
+            workers=workers,
+            seed=cfg.backtest.seed,
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    baseline_files = export_result(
+        comparison.baseline, output.parent / "baseline", prefix="baseline"
+    )
+    optimized_files = export_result(
+        comparison.optimized, output.parent / "optimized", prefix="optimized"
+    )
+
+    baseline_metrics = comparison.baseline.metrics
+    optimized_metrics = comparison.optimized.metrics
+    delta_keys = (
+        "total_return_pct", "sharpe_ratio", "sortino_ratio",
+        "max_drawdown_pct", "profit_factor", "win_rate_pct",
+    )
+    deltas = {}
+    for key in delta_keys:
+        baseline_value = baseline_metrics.get(key)
+        optimized_value = optimized_metrics.get(key)
+        if (
+            isinstance(baseline_value, (int, float))
+            and isinstance(optimized_value, (int, float))
+            and np.isfinite(baseline_value)
+            and np.isfinite(optimized_value)
+        ):
+            deltas[key] = float(optimized_value - baseline_value)
+        else:
+            deltas[key] = None
+
+    payload = {
+        "protocol": {
+            "method": comparison.method,
+            "selection_metric": comparison.metric,
+            "training_start": comparison.train_start,
+            "training_end": comparison.train_end,
+            "training_rows": len(train_frames[symbol]),
+            "out_of_sample_start": comparison.test_start,
+            "out_of_sample_end": comparison.test_end,
+            "out_of_sample_rows": len(test_frames[symbol]),
+            "parameter_selection_used_out_of_sample_data": False,
+            "candidate_count": len(comparison.trials),
+            "seed": cfg.backtest.seed,
+        },
+        "selected_parameters": comparison.best_trial.parameters,
+        "best_training_score": comparison.best_trial.score,
+        "best_training_metrics": comparison.best_trial.metrics,
+        "out_of_sample": {
+            "baseline": baseline_metrics,
+            "optimized": optimized_metrics,
+            "optimized_minus_baseline": deltas,
+        },
+        "top_training_trials": [
+            {"parameters": trial.parameters, "score": trial.score, "metrics": trial.metrics}
+            for trial in comparison.trials[:10]
+        ],
+        "artifacts": {
+            "baseline": [str(path) for path in baseline_files],
+            "optimized": [str(path) for path in optimized_files],
+        },
+    }
+    output.write_text(
+        json.dumps(payload, indent=2, default=str, allow_nan=True),
+        encoding="utf-8",
+    )
+
+    try:
+        import plotly.graph_objects as go
+
+        figure = go.Figure()
+        figure.add_trace(go.Scatter(
+            x=comparison.baseline.equity_curve["timestamp"],
+            y=comparison.baseline.equity_curve["equity"],
+            name="Baseline",
+            mode="lines",
+        ))
+        figure.add_trace(go.Scatter(
+            x=comparison.optimized.equity_curve["timestamp"],
+            y=comparison.optimized.equity_curve["equity"],
+            name="Optimized (selected on train only)",
+            mode="lines",
+        ))
+        figure.update_layout(
+            title="Out-of-sample equity comparison",
+            xaxis_title="UTC time",
+            yaxis_title=cfg.backtest.quote_currency,
+            template="plotly_white",
+            hovermode="x unified",
+        )
+        figure.write_html(output.parent / "equity_comparison.html", include_plotlyjs="cdn")
+    except ImportError:
+        pass
+
+    console.print(f"[green]OOS evaluation completed:[/green] {output}")
+    console.print(f"Training-selected parameters: {comparison.best_trial.parameters}")
+    console.print(
+        f"Baseline OOS return: {baseline_metrics['total_return_pct']:.2f}% | "
+        f"Optimized OOS return: {optimized_metrics['total_return_pct']:.2f}%"
+    )
 
 def _print_metrics(metrics: dict[str, object]) -> None:
     table = Table(title="BacktestKripto Performance")

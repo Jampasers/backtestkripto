@@ -6,14 +6,20 @@ import json
 from pathlib import Path
 
 import numpy as np
-
 import pandas as pd
 import typer
 from rich.console import Console
 from rich.table import Table
 
 from backtestkripto.config import load_config
-from backtestkripto.data import DataDownloadError, download_ohlcv, load_ohlcv, save_ohlcv, synthetic_ohlcv, validate_dataset
+from backtestkripto.data import (
+    DataDownloadError,
+    download_ohlcv,
+    load_ohlcv,
+    save_ohlcv,
+    synthetic_ohlcv,
+    validate_dataset,
+)
 from backtestkripto.engine import BacktestEngine
 from backtestkripto.reporting import export_result
 from backtestkripto.research import evaluate_out_of_sample, optimize, walk_forward

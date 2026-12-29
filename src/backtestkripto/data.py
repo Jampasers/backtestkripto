@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from pathlib import Path
 from typing import Any
@@ -243,10 +244,8 @@ def download_ohlcv(
     finally:
         close = getattr(exchange, "close", None)
         if callable(close):
-            try:
+            with contextlib.suppress(Exception):
                 close()
-            except Exception:
-                pass
 
     if not rows:
         raise DataDownloadError(

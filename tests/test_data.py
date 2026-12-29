@@ -3,7 +3,13 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from backtestkripto.data import load_ohlcv, normalize_ohlcv, save_ohlcv, synthetic_ohlcv, validate_dataset
+from backtestkripto.data import (
+    load_ohlcv,
+    normalize_ohlcv,
+    save_ohlcv,
+    synthetic_ohlcv,
+    validate_dataset,
+)
 
 
 def test_normalize_orders_and_deduplicates(candles):

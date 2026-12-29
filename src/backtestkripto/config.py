@@ -87,7 +87,7 @@ class AppConfig:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "AppConfig":
+    def from_dict(cls, raw: dict[str, Any]) -> AppConfig:
         config = cls(
             backtest=BacktestConfig(**raw.get("backtest", {})),
             execution=ExecutionConfig(**raw.get("execution", {})),

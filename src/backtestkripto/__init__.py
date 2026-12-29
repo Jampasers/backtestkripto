@@ -1,5 +1,8 @@
-"""BacktestKripto: Production-grade event-driven cryptocurrency backtesting platform."""
+"""BacktestKripto: event-driven crypto strategy research."""
 
-from backtestkripto.__version__ import __version__
+__version__ = "1.0.0"
 
-__all__ = ["__version__"]
+from backtestkripto.config import AppConfig, load_config
+from backtestkripto.engine import BacktestEngine, BacktestResult
+
+__all__ = ["AppConfig", "BacktestEngine", "BacktestResult", "load_config", "__version__"]

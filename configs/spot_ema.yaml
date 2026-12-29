@@ -1,0 +1,32 @@
+backtest:
+  symbols: ["BTC/USDT"]
+  timeframe: "1h"
+  market_type: "spot"
+  initial_capital: 10000
+  start: "2024-01-01"
+  end: "2025-01-01"
+  quote_currency: "USDT"
+  seed: 42
+  liquidate_at_end: true
+execution:
+  maker_fee: 0.001
+  taker_fee: 0.001
+  slippage_bps: 5
+  max_volume_participation: 0.1
+  collision_policy: "conservative"
+risk:
+  risk_per_trade: 0.01
+  max_position_pct: 0.95
+  max_leverage: 1
+  max_open_positions: 1
+  max_portfolio_exposure: 1.0
+  max_drawdown: 0.25
+  max_daily_loss: 0.08
+strategy:
+  name: "ema_crossover"
+  parameters:
+    fast: 20
+    slow: 50
+    atr_period: 14
+    stop_atr: 2.5
+    take_profit_atr: 4.0

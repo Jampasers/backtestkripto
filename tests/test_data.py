@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+import pandas as pd
+import pytest
+
+from backtestkripto.data import load_ohlcv, normalize_ohlcv, save_ohlcv, synthetic_ohlcv, validate_dataset
+
+
+def test_normalize_orders_and_deduplicates(candles):
+    messy = pd.concat([candles.iloc[::-1], candles.iloc[[0]]], ignore_index=True)
+    normalized = normalize_ohlcv(messy)
+    assert normalized.timestamp.is_monotonic_increasing
+    assert normalized.timestamp.is_unique
+    assert len(normalized) == len(candles)
+
+
+def test_rejects_invalid_candle_geometry(candles):
+    broken = candles.copy()
+    broken.loc[0, "high"] = broken.loc[0, "low"] - 1
+    with pytest.raises(ValueError, match="geometry"):
+        normalize_ohlcv(broken)
+
+
+def test_csv_roundtrip(tmp_path, candles):
+    path = save_ohlcv(candles, tmp_path / "data.csv")
+    loaded = load_ohlcv(path)
+    assert len(loaded) == len(candles)
+    assert loaded.close.iloc[-1] == pytest.approx(candles.close.iloc[-1])
+
+
+def test_dataset_gap_report(candles):
+    broken = candles.drop(index=[20]).reset_index(drop=True)
+    report = validate_dataset(broken, "1h")
+    assert report["missing_intervals"] == 1
+
+
+def test_synthetic_is_deterministic():
+    a, b = synthetic_ohlcv(150, seed=9), synthetic_ohlcv(150, seed=9)
+    pd.testing.assert_frame_equal(a, b)
+
+
+def test_epoch_millisecond_timestamps_are_supported(candles):
+    raw = candles.copy()
+    raw["timestamp"] = (raw["timestamp"].astype("int64") // 1_000_000).astype("int64")
+    normalized = normalize_ohlcv(raw)
+    assert normalized.timestamp.iloc[0].year == 2023

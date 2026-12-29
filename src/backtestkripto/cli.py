@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Optional
 
 import pandas as pd
 import typer
 from rich.console import Console
 from rich.table import Table
 
-from backtestkripto.config import AppConfig, load_config
+from backtestkripto.config import load_config
 from backtestkripto.data import download_ohlcv, load_ohlcv, save_ohlcv, synthetic_ohlcv, validate_dataset
 from backtestkripto.engine import BacktestEngine
 from backtestkripto.reporting import export_result
@@ -24,7 +23,7 @@ app.add_typer(data_app, name="data")
 console = Console()
 
 
-def _load_config_data(config_path: Path, data_path: Optional[Path], data_dir: Optional[Path] = None):
+def _load_config_data(config_path: Path, data_path: Path | None, data_dir: Path | None = None):
     config = load_config(config_path)
     if data_path and data_dir:
         raise typer.BadParameter("Use either --data or --data-dir, not both")
@@ -88,8 +87,8 @@ def strategies() -> None:
 @app.command()
 def run(
     config: Path = typer.Option(..., "--config", "-c", exists=True, dir_okay=False),
-    data: Optional[Path] = typer.Option(None, "--data", exists=True, dir_okay=False),
-    data_dir: Optional[Path] = typer.Option(None, "--data-dir", exists=True, file_okay=False),
+    data: Path | None = typer.Option(None, "--data", exists=True, dir_okay=False),
+    data_dir: Path | None = typer.Option(None, "--data-dir", exists=True, file_okay=False),
     output: Path = typer.Option(Path("reports"), "--output", "-o"),
 ) -> None:
     """Run a historical simulation and export all result artifacts."""
@@ -143,8 +142,8 @@ def data_synthetic(
 @app.command("optimize")
 def optimize_command(
     config: Path = typer.Option(..., "--config", "-c", exists=True, dir_okay=False),
-    data: Optional[Path] = typer.Option(None, "--data", exists=True, dir_okay=False),
-    data_dir: Optional[Path] = typer.Option(None, "--data-dir", exists=True, file_okay=False),
+    data: Path | None = typer.Option(None, "--data", exists=True, dir_okay=False),
+    data_dir: Path | None = typer.Option(None, "--data-dir", exists=True, file_okay=False),
     parameter: list[str] = typer.Option([], "--param", help="Grid dimension, key=v1,v2. Repeat for more dimensions."),
     metric: str = typer.Option("sharpe_ratio", "--metric"),
     method: str = typer.Option("grid", "--method"),
@@ -170,11 +169,11 @@ def optimize_command(
 @app.command("walk-forward")
 def walk_forward_command(
     config: Path = typer.Option(..., "--config", "-c", exists=True, dir_okay=False),
-    data: Optional[Path] = typer.Option(None, "--data", exists=True, dir_okay=False),
-    data_dir: Optional[Path] = typer.Option(None, "--data-dir", exists=True, file_okay=False),
+    data: Path | None = typer.Option(None, "--data", exists=True, dir_okay=False),
+    data_dir: Path | None = typer.Option(None, "--data-dir", exists=True, file_okay=False),
     train_bars: int = typer.Option(1000, min=50),
     test_bars: int = typer.Option(250, min=1),
-    step_bars: Optional[int] = typer.Option(None, min=1),
+    step_bars: int | None = typer.Option(None, min=1),
     parameter: list[str] = typer.Option([], "--param"),
     workers: int = typer.Option(1, min=1),
     output: Path = typer.Option(Path("reports/walk_forward.json"), "--output", "-o"),
